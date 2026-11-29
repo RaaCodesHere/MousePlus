@@ -15,6 +15,9 @@ registry.
 # Scan a folder
 .\mouse-plus.cmd scan "C:\Users\YourName\Documents"
 
+# Open the classic Windows GUI (after building)
+.\target\release\mouse-plus-gui.exe
+
 # Or, if already built
 .\target\release\mouse-plus.exe scan .
 ```
@@ -41,7 +44,13 @@ From source:
 ```powershell
 cargo build --release
 .\target\release\mouse-plus.exe --help
+cargo build --release --bin mouse-plus-gui
+.\target\release\mouse-plus-gui.exe
 ```
+
+The GUI is a separate, native Windows executable with a folder path field,
+registry-scan checkbox, Scan button, and results pane. It does not open a
+console window.
 
 ## Commands
 
