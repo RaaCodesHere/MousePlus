@@ -1,48 +1,63 @@
-# Mouse+
+# Mouse+ — Find what's broken. Change nothing.
 
 ![Mouse+ mascot logo](assets/mouse-plus-logo.png)
 
-**Find what's broken. Change nothing.**
+**Mouse+ is a read-only Rust command-line scanner for filesystem diagnostics and
+possible stale Windows uninstall records.** It never deletes files or writes to the
+registry.
 
-Mouse+ is a read-only Rust command-line scanner for filesystem diagnostics and
-possible stale Windows uninstall records.
-
-## Install and run
-
-```powershell
-.\mouse-plus.cmd version
-.\mouse-plus.cmd scan "C:\Users\YourName\Documents"
-```
-
-On Windows, `mouse-plus.cmd` builds the app if needed and runs it from any
-working directory. It requires Rust and a Windows linker. The recommended
-general-purpose setup is Rust MSVC plus Visual Studio Build Tools with the
-**Desktop development with C++** workload. Rust GNU users need MSYS2 MinGW-w64.
-The launcher uses Rust's bundled LLD with the MSYS2 import libraries when it
-detects the standard `C:\msys64\mingw64` installation.
-
-If Rust is not installed, install it from [rustup.rs](https://rustup.rs/) and
-install the appropriate linker for your Rust toolchain.
-
-To check the local setup:
+## Quick start (under 30 seconds)
 
 ```powershell
+# Check your setup
 .\setup.ps1
+
+# Scan a folder
+.\mouse-plus.cmd scan "C:\Users\YourName\Documents"
+
+# Or, if already built
+.\target\release\mouse-plus.exe scan .
 ```
 
-The launcher does not change your global Rust default toolchain.
+`mouse-plus.cmd` builds the app if needed and runs it from any working directory.
+Requires Rust and a Windows linker (see [Development](#development)).
+
+## What it does
+
+- Walks a directory tree **without following symlinks**
+- Probes every file with a one-byte read to surface I/O errors
+- Flags broken symlinks
+- (Windows) Inspects `HKCU`/`HKLM` uninstall keys for install locations that no
+  longer exist — reported as **possible** orphaned records, never as proof
+- Exports structured JSON / CSV reports
+
+## Install / download
+
+Pre-built binaries are provided in the [Releases](../../releases) section. Most
+users should download the `.zip` rather than building from source.
+
+From source:
+
+```powershell
+cargo build --release
+.\target\release\mouse-plus.exe --help
+```
 
 ## Commands
 
 ```powershell
-mouse-plus scan .
-mouse-plus scan "C:\Users"
-mouse-plus scan . --no-registry
-mouse-plus scan . --max-depth 3
-mouse-plus scan . --json report.json
-mouse-plus scan . --csv report.csv
-mouse-plus scan . --quiet
-mouse-plus version
+mouse-plus scan .                       # scan current directory
+mouse-plus scan "C:\Users"              # scan a path
+mouse-plus scan . --no-registry         # skip registry checks
+mouse-plus scan . --max-depth 3        # limit depth
+mouse-plus scan . --json report.json   # write JSON report
+mouse-plus scan . --csv report.csv     # write CSV report
+mouse-plus scan . --quiet              # suppress terminal output
+mouse-plus scan . --debug              # write a debug log you can share
+mouse-plus version                     # print version
+mouse-plus config                      # show config / data paths
+mouse-plus clean                       # remove log files
+mouse-plus uninstall                   # remove user data (config, logs)
 ```
 
 On Windows, registry checks inspect `HKCU` and `HKLM` uninstall keys. A missing
@@ -61,6 +76,25 @@ Mouse+ only opens files for a one-byte read probe and inspects registry keys.
 It never deletes files or writes registry values. Symlinks are never followed.
 The disk scan cannot validate format-specific file corruption.
 
+## Configuration
+
+Settings can be persisted to a JSON config file:
+
+```powershell
+mouse-plus scan . --max-depth 3 --debug --save-config
+mouse-plus config
+```
+
+Default config location: `%APPDATA%\mouse-plus\config.json` (Windows) or
+`~/.local/share/mouse-plus/config.json`. Override with `--config <FILE>`.
+
+## Debug logging & crash reports
+
+- `--debug` (or `--log <FILE>`) writes a debug log you can attach to a bug report.
+- If the program panics, a crash log is written to the data directory
+  (`mouse-plus-crash.log`).
+- `mouse-plus clean` removes generated log files.
+
 ## Project layout
 
 - `src/cli.rs` handles command-line parsing and scan orchestration.
@@ -68,6 +102,7 @@ The disk scan cannot validate format-specific file corruption.
 - `src/registry/` contains the platform-specific Windows uninstall-key scan.
 - `src/models.rs` defines stable finding and report structures.
 - `src/report/` renders terminal, JSON, and CSV output.
+- `src/config.rs` handles persisted configuration and data paths.
 - `assets/mouse-plus-logo.png` is the project mascot and documentation logo.
 
 ## Development
@@ -78,3 +113,11 @@ cargo check
 cargo test
 cargo clippy --all-targets --all-features -- -D warnings
 ```
+
+The launcher does not change your global Rust default toolchain. On Windows,
+Rust MSVC plus Visual Studio Build Tools with the **Desktop development with C++**
+workload is recommended; GNU users need MSYS2 MinGW-w64.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

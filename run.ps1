@@ -24,7 +24,7 @@ try {
         if (-not (Test-Path $mingwLib)) {
             throw "The GNU Rust toolchain needs MinGW-w64. Install MSYS2 MinGW-w64 or use Rust MSVC with Visual Studio C++ Build Tools."
         }
-        $linkerFlags = "-C linker=rust-lld.exe -L native=$mingwLib"
+        $linkerFlags = "-C linker=rust-lld.exe"
         if ($previousRustFlags) {
             $env:RUSTFLAGS = "$previousRustFlags $linkerFlags"
         } else {
