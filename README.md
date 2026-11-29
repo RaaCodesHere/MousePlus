@@ -1,27 +1,80 @@
 # Mouse+
 
-Mouse+ is a read-only Rust command line scanner for reporting filesystem access
-problems and possible stale Windows uninstall records. It does not repair or
-delete anything.
+![Mouse+ mascot logo](assets/mouse-plus-logo.png)
 
-## Run
+**Find what's broken. Change nothing.**
 
-```powershell
-cargo run -- "C:\Users\YourName\Documents"
-```
+Mouse+ is a read-only Rust command-line scanner for filesystem diagnostics and
+possible stale Windows uninstall records.
 
-If no path is provided, Mouse+ scans the current directory. On Windows, it also
-checks the current-user and machine uninstall registry keys for entries whose
-non-empty `InstallLocation` no longer exists. These are possible orphaned
-records, not definitive proof that an application is uninstalled. Paths using
-environment-variable placeholders are skipped to avoid misleading results.
-
-Use `--no-registry` to skip that check:
+## Install and run
 
 ```powershell
-cargo run -- "C:\Users\YourName\Documents" --no-registry
+.\mouse-plus.cmd version
+.\mouse-plus.cmd scan "C:\Users\YourName\Documents"
 ```
 
-The disk scan reports broken symbolic links and files/directories it cannot
-inspect. It does not determine whether arbitrary file contents are corrupt;
-that requires format-specific validation.
+On Windows, `mouse-plus.cmd` builds the app if needed and runs it from any
+working directory. It requires Rust and a Windows linker. The recommended
+general-purpose setup is Rust MSVC plus Visual Studio Build Tools with the
+**Desktop development with C++** workload. Rust GNU users need MSYS2 MinGW-w64.
+The launcher uses Rust's bundled LLD with the MSYS2 import libraries when it
+detects the standard `C:\msys64\mingw64` installation.
+
+If Rust is not installed, install it from [rustup.rs](https://rustup.rs/) and
+install the appropriate linker for your Rust toolchain.
+
+To check the local setup:
+
+```powershell
+.\setup.ps1
+```
+
+The launcher does not change your global Rust default toolchain.
+
+## Commands
+
+```powershell
+mouse-plus scan .
+mouse-plus scan "C:\Users"
+mouse-plus scan . --no-registry
+mouse-plus scan . --max-depth 3
+mouse-plus scan . --json report.json
+mouse-plus scan . --csv report.csv
+mouse-plus scan . --quiet
+mouse-plus version
+```
+
+On Windows, registry checks inspect `HKCU` and `HKLM` uninstall keys. A missing
+installation directory is a **possible orphaned record**, not proof that cleanup
+is safe.
+
+## Reports
+
+JSON and CSV exports contain structured findings. The terminal summary reports
+files, folders, symlinks, inaccessible items, broken symlinks, missing install
+locations, and elapsed time.
+
+## Safety
+
+Mouse+ only opens files for a one-byte read probe and inspects registry keys.
+It never deletes files or writes registry values. Symlinks are never followed.
+The disk scan cannot validate format-specific file corruption.
+
+## Project layout
+
+- `src/cli.rs` handles command-line parsing and scan orchestration.
+- `src/scanner/` streams filesystem entries without following symlinks.
+- `src/registry/` contains the platform-specific Windows uninstall-key scan.
+- `src/models.rs` defines stable finding and report structures.
+- `src/report/` renders terminal, JSON, and CSV output.
+- `assets/mouse-plus-logo.png` is the project mascot and documentation logo.
+
+## Development
+
+```powershell
+cargo fmt --check
+cargo check
+cargo test
+cargo clippy --all-targets --all-features -- -D warnings
+```
