@@ -1,0 +1,8 @@
+[package]
+name = "mouse-plus"
+version = "0.1.0"
+edition = "2021"
+description = "A read-only Windows disk and registry health scanner"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.52"
