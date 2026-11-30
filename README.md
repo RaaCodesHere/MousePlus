@@ -98,16 +98,17 @@ as clean. A scan cannot validate application-specific file integrity.
 
 ## FAQ
 
-**Does Mouse+ repair or modify the registry?** No. Registry scanning only reads
-uninstall entries.
+**Does Mouse+ repair or modify the registry?** 
+No. Registry scanning only reads uninstall entries.
 
-**Why are some files inaccessible?** Another process, permissions, or the
-filesystem may prevent reading them. Review the error details.
+**Why are some files inaccessible?** 
+Another process, permissions, or the filesystem may prevent reading them. Review the error details.
 
-**Can I cancel a scan?** Yes. Use the GUI's Cancel button or Ctrl+C in the CLI.
+**Can I cancel a scan?** 
+Yes. Use the GUI's Cancel button or Ctrl+C in the CLI.
 
-**Does the GUI require Rust?** No, use the prebuilt Windows release. Rust is only
-needed to build from source.
+**Does the GUI require Rust?** 
+No, use the prebuilt Windows release. Rust is only needed to build from source.
 
 ## Credits and license
 
