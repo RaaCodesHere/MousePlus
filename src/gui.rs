@@ -9,7 +9,7 @@ mod windows_gui {
     use std::path::PathBuf;
     use std::ptr::null_mut;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+    use std::sync::mpsc::{self, Receiver};
     use std::sync::Arc;
     use std::time::Instant;
 
@@ -576,13 +576,13 @@ mod windows_gui {
                 &options,
                 &cancellation,
                 |done, total| {
-                    if done % 32 == 0 || done == total {
-                        if sender.send(GuiEvent::Progress { done, total }).is_ok() {
-                            // SAFETY: HWND is an opaque system handle and this async message
-                            // carries no pointers or borrowed data across threads.
-                            unsafe {
-                                PostMessageW(window as HWND, SCAN_PROGRESS_MESSAGE, 0, 0);
-                            }
+                    if (done % 32 == 0 || done == total)
+                        && sender.send(GuiEvent::Progress { done, total }).is_ok()
+                    {
+                        // SAFETY: HWND is an opaque system handle and this async message
+                        // carries no pointers or borrowed data across threads.
+                        unsafe {
+                            PostMessageW(window as HWND, SCAN_PROGRESS_MESSAGE, 0, 0);
                         }
                     }
                 },

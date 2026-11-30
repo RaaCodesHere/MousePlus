@@ -44,7 +44,7 @@ fn clean_command_defaults_to_preview() {
     std::fs::write(root.join("keep.txt"), b"keep").unwrap();
 
     let output = Command::new(env!("CARGO_BIN_EXE_mouse-plus"))
-        .args(["clean", "--root"])
+        .args(["clean", "--path"])
         .arg(&root)
         .arg("keep.txt")
         .env("LOCALAPPDATA", &local_app_data)
