@@ -5,7 +5,7 @@ edition = "2021"
 description = "A safe Windows disk scanner for large files, duplicates, temporary files, and registry entries."
 license = "MIT"
 readme = "README.md"
-repository = "https://github.com/RaaCodesHere/Mouse-"
+repository = "https://github.com/RaaCodesHere/MousePlus"
 rust-version = "1.85"
 keywords = ["filesystem", "diagnostics", "windows", "cleanup", "scanner"]
 categories = ["command-line-utilities", "filesystem"]
@@ -39,6 +39,9 @@ windows-sys = { version = "0.61", features = [
 
 [dev-dependencies]
 tempfile = "3"
+
+[target.'cfg(windows)'.dev-dependencies]
+junction = { version = "2.1", default-features = false }
 
 [build-dependencies]
 winres = "0.1"

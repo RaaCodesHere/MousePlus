@@ -3,7 +3,7 @@
 ## Reporting a vulnerability
 
 Please report security issues privately through GitHub's
-[security advisory](https://github.com/RaaCodesHere/Mouse-/security/advisories/new)
+[security advisory](https://github.com/RaaCodesHere/MousePlus/security/advisories/new)
 feature. Include the affected version, reproduction steps, and impact. Do not
 include personal files or credentials in a report.
 

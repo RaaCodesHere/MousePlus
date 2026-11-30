@@ -13,13 +13,13 @@ Application screenshots will be added after the first public Windows release.
 
 ## Install and run
 
-Download the latest [Windows release](https://github.com/RaaCodesHere/Mouse-/releases/latest),
+Download the latest [Windows release](https://github.com/RaaCodesHere/MousePlus/releases/latest),
 extract the ZIP, and open `mouse-plus-gui.exe`.
 
 To build and install from source with one command:
 
 ```sh
-cargo install --git https://github.com/RaaCodesHere/Mouse-.git --bin mouse-plus-gui
+cargo install --git https://github.com/RaaCodesHere/MousePlus.git --bin mouse-plus-gui
 ```
 
 ## Features

@@ -28,7 +28,6 @@ pub struct Cli {
     pub command: Option<Commands>,
 
     /// Legacy scan root used when no subcommand is supplied.
-    #[arg(global = true)]
     pub path: Option<PathBuf>,
     /// Skip uninstall registry inspection.
     #[arg(long, global = true)]
@@ -121,15 +120,15 @@ pub struct ScanArgs {
 pub struct CleanArgs {
     /// Scan root that contains the selected files.
     #[arg(long, value_name = "PATH")]
-    pub root: Option<PathBuf>,
-    /// Explicit files to preview or remove, relative to `--root` or absolute.
+    pub path: Option<PathBuf>,
+    /// Explicit files to preview or remove, relative to `--path` or absolute.
     #[arg(value_name = "FILE")]
     pub files: Vec<PathBuf>,
     /// Print the preview without performing cleanup.
     #[arg(long, conflicts_with = "yes")]
     pub dry_run: bool,
     /// Confirm the displayed cleanup; only regular files inside the root can be removed.
-    #[arg(long, requires = "root")]
+    #[arg(long, requires = "path")]
     pub yes: bool,
 }
 
@@ -338,9 +337,9 @@ fn run_config() -> Result<()> {
 
 fn run_clean(args: CleanArgs) -> Result<()> {
     let perform = args.yes && !args.dry_run;
-    match (args.root, args.files.is_empty()) {
-        (Some(root), false) => {
-            let root = normalize_path(&root);
+    match (args.path, args.files.is_empty()) {
+        (Some(path), false) => {
+            let root = normalize_path(&path);
             let actions = config::clean_selected(&root, &args.files, perform)?;
             println!(
                 "{} file(s), {} bytes{}",
@@ -370,7 +369,7 @@ fn run_clean(args: CleanArgs) -> Result<()> {
             }
         }
         _ => bail!(
-            "provide both --root and at least one selected file, or neither to clean app logs"
+            "provide both --path and at least one selected file, or neither to clean app logs"
         ),
     }
     Ok(())
@@ -404,5 +403,16 @@ fn normalize_path(path: &Path) -> PathBuf {
         env::current_dir()
             .unwrap_or_else(|_| PathBuf::from("."))
             .join(path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn cli_command_arguments_are_unambiguous() {
+        Cli::command().debug_assert();
     }
 }

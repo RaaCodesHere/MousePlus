@@ -239,7 +239,8 @@ pub fn clean_selected(
             path: candidate.clone(),
             source,
         })?;
-        if !canonical_path.starts_with(&canonical_root) || is_protected_path(&canonical_path) {
+        if !path_starts_with(&canonical_path, &canonical_root) || is_protected_path(&canonical_path)
+        {
             return Err(CleanError::UnsafePath(candidate));
         }
 
@@ -288,15 +289,76 @@ fn is_protected_path(path: &Path) -> bool {
             std::env::var_os("WINDIR").map(PathBuf::from),
             std::env::var_os("ProgramFiles").map(PathBuf::from),
             std::env::var_os("ProgramFiles(x86)").map(PathBuf::from),
+            std::env::var_os("ProgramData").map(PathBuf::from),
         ];
         protected
             .into_iter()
             .flatten()
             .filter_map(|path| path.canonicalize().ok())
-            .any(|protected| path.starts_with(protected))
+            .any(|protected| windows_path_starts_with(path, &protected))
     }
     #[cfg(not(windows))]
     {
         false
+    }
+}
+
+#[cfg(windows)]
+fn path_starts_with(path: &Path, base: &Path) -> bool {
+    windows_path_starts_with(path, base)
+}
+
+#[cfg(not(windows))]
+fn path_starts_with(path: &Path, base: &Path) -> bool {
+    path.starts_with(base)
+}
+
+#[cfg(windows)]
+fn windows_path_starts_with(path: &Path, base: &Path) -> bool {
+    let mut path_components = path.components();
+    base.components().all(|base_component| {
+        path_components.next().is_some_and(|path_component| {
+            path_component
+                .as_os_str()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&base_component.as_os_str().to_string_lossy())
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn protected_path_comparison_ignores_case() {
+        assert!(windows_path_starts_with(
+            Path::new(r"c:\windows\system32\drivers"),
+            Path::new(r"C:\Windows")
+        ));
+        assert!(!windows_path_starts_with(
+            Path::new(r"C:\Windows.old\file"),
+            Path::new(r"C:\Windows")
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cleanup_refuses_protected_system_roots() {
+        for variable in ["WINDIR", "ProgramFiles", "ProgramFiles(x86)", "ProgramData"] {
+            if let Some(root) = std::env::var_os(variable).map(PathBuf::from) {
+                if root.is_dir() {
+                    assert!(
+                        matches!(
+                            clean_selected(&root, &[], false),
+                            Err(CleanError::UnsafePath(_))
+                        ),
+                        "cleanup should reject {}",
+                        root.display()
+                    );
+                }
+            }
+        }
     }
 }

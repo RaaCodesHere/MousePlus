@@ -38,6 +38,15 @@ pub enum ScanError {
     /// The requested root is not an existing directory.
     #[error("scan root is not an accessible directory: {0}")]
     InvalidRoot(PathBuf),
+    /// The requested root could not be made absolute.
+    #[error("could not resolve scan root {path}: {source}")]
+    PathResolution {
+        /// Requested scan root.
+        path: PathBuf,
+        /// Underlying path resolution error.
+        #[source]
+        source: io::Error,
+    },
     /// Parallel traversal could not deliver its results.
     #[error("parallel traversal could not collect all directory results")]
     TraversalCommunication,
@@ -76,7 +85,11 @@ pub fn scan_directory_with_options<F>(
 where
     F: Fn(usize, usize) + Sync,
 {
-    if !root.is_dir() {
+    let scan_root = scan_root_path(root).map_err(|source| ScanError::PathResolution {
+        path: root.to_path_buf(),
+        source,
+    })?;
+    if !scan_root.is_dir() {
         return Err(ScanError::InvalidRoot(root.to_path_buf()));
     }
 
@@ -85,7 +98,7 @@ where
     rayon::scope(|scope| {
         walk_directory(
             scope,
-            root.to_path_buf(),
+            scan_root,
             0,
             options.max_depth,
             cancellation,
@@ -166,13 +179,15 @@ where
                     if error.kind() == ErrorKind::NotFound {
                         result.findings.push(Finding::new(
                             FindingKind::BrokenSymlink,
-                            path.display().to_string(),
+                            display_path(&path).display().to_string(),
                             "The symbolic link exists, but its target cannot be found.",
                         ));
                     } else {
                         result.findings.push(io_finding(&path, error));
                     }
                 }
+            } else if is_reparse_point(&metadata) {
+                result.symlinks_scanned += 1;
             } else if metadata.is_dir() {
                 result.folders_scanned += 1;
                 if max_depth.is_none_or(|limit| depth + 1 < limit) {
@@ -282,7 +297,7 @@ where
         }
         if !categories.is_empty() {
             report.files.push(ScannedFile {
-                path,
+                path: display_path(&path),
                 size_bytes: size,
                 categories,
                 content_hash: hash,
@@ -299,6 +314,90 @@ fn read_probe(path: &Path) -> io::Result<()> {
     let mut byte = [0_u8; 1];
     let _ = file.read(&mut byte)?;
     Ok(())
+}
+
+#[cfg(windows)]
+fn scan_root_path(path: &Path) -> io::Result<PathBuf> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use std::path::Component;
+
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    let mut normalized = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            _ => normalized.push(component.as_os_str()),
+        }
+    }
+
+    let encoded = normalized.as_os_str().encode_wide().collect::<Vec<_>>();
+    let extended_prefix = r"\\?\".encode_utf16().collect::<Vec<_>>();
+    let device_prefix = r"\\.\".encode_utf16().collect::<Vec<_>>();
+    if encoded.starts_with(&extended_prefix) || encoded.starts_with(&device_prefix) {
+        return Ok(normalized);
+    }
+
+    let unc_prefix = r"\\".encode_utf16().collect::<Vec<_>>();
+    let (mut output, suffix) = if encoded.starts_with(&unc_prefix) {
+        (
+            r"\\?\UNC\".encode_utf16().collect::<Vec<_>>(),
+            &encoded[2..],
+        )
+    } else {
+        (extended_prefix, encoded.as_slice())
+    };
+    output.extend_from_slice(suffix);
+    Ok(PathBuf::from(std::ffi::OsString::from_wide(&output)))
+}
+
+#[cfg(windows)]
+fn display_path(path: &Path) -> PathBuf {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+
+    let encoded = path.as_os_str().encode_wide().collect::<Vec<_>>();
+    let verbatim_unc = r"\\?\UNC\".encode_utf16().collect::<Vec<_>>();
+    let verbatim = r"\\?\".encode_utf16().collect::<Vec<_>>();
+    if encoded.starts_with(&verbatim_unc) {
+        let mut output = r"\\".encode_utf16().collect::<Vec<_>>();
+        output.extend_from_slice(&encoded[verbatim_unc.len()..]);
+        PathBuf::from(std::ffi::OsString::from_wide(&output))
+    } else if encoded.starts_with(&verbatim) {
+        PathBuf::from(std::ffi::OsString::from_wide(&encoded[verbatim.len()..]))
+    } else {
+        path.to_path_buf()
+    }
+}
+
+#[cfg(not(windows))]
+fn scan_root_path(path: &Path) -> io::Result<PathBuf> {
+    Ok(path.to_path_buf())
+}
+
+#[cfg(not(windows))]
+fn display_path(path: &Path) -> PathBuf {
+    path.to_path_buf()
+}
+
+fn is_reparse_point(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = metadata;
+        false
+    }
 }
 
 fn hash_file(path: &Path, cancellation: &AtomicBool) -> io::Result<String> {
@@ -345,7 +444,7 @@ fn is_temporary_file(path: &Path) -> bool {
 fn io_finding(path: &Path, error: io::Error) -> Finding {
     Finding::new(
         io_error_kind(Some(&error)),
-        path.display().to_string(),
+        display_path(path).display().to_string(),
         error.to_string(),
     )
 }
@@ -465,5 +564,76 @@ mod tests {
             assert_eq!(report.counts.files_scanned, 0);
             assert_eq!(report.counts.symlinks_scanned, 1);
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn scans_extended_long_paths() {
+        use std::os::windows::ffi::OsStrExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let mut root = scan_root_path(directory.path()).unwrap();
+        for index in 0..9 {
+            root.push(format!("long-directory-{index}-abcdefghijklmnop"));
+            std::fs::create_dir(&root).unwrap();
+        }
+        let file = root.join("long-file.txt");
+        std::fs::write(&file, b"long path").unwrap();
+        assert!(root.as_os_str().encode_wide().count() > 260);
+
+        let mut report = ScanReport::new(directory.path().to_path_buf());
+        scan_directory_with_options(
+            &root,
+            &ScanOptions {
+                large_file_threshold_bytes: 1,
+                ..ScanOptions::default()
+            },
+            &AtomicBool::new(false),
+            |_, _| {},
+            &mut report,
+        )
+        .unwrap();
+
+        assert_eq!(report.counts.files_scanned, 1);
+        assert_eq!(report.files[0].path, display_path(&file));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn normalizes_drive_and_unc_scan_roots() {
+        assert_eq!(
+            scan_root_path(Path::new(r"C:\Users\..\Windows")).unwrap(),
+            PathBuf::from(r"\\?\C:\Windows")
+        );
+        assert_eq!(
+            scan_root_path(Path::new(r"\\server\share\folder")).unwrap(),
+            PathBuf::from(r"\\?\UNC\server\share\folder")
+        );
+        let extended = Path::new(r"\\?\C:\Windows");
+        assert_eq!(scan_root_path(extended).unwrap(), extended);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn junction_loops_are_not_followed() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("root");
+        let nested = root.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(root.join("inside.txt"), b"content").unwrap();
+        junction::create(&root, nested.join("loop")).unwrap();
+
+        let mut report = ScanReport::new(root.clone());
+        scan_directory_with_options(
+            &root,
+            &ScanOptions::default(),
+            &AtomicBool::new(false),
+            |_, _| {},
+            &mut report,
+        )
+        .unwrap();
+
+        assert_eq!(report.counts.files_scanned, 1);
+        assert_eq!(report.counts.symlinks_scanned, 1);
     }
 }
