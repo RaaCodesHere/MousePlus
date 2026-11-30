@@ -1,0 +1,23 @@
+name: Bug report
+description: Report a reproducible problem with Mouse+.
+labels: ["bug"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened?
+      description: Include the exact steps and error text.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Mouse+ version and Windows version
+    validations:
+      required: true

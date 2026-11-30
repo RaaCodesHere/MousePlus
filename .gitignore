@@ -1,41 +1,31 @@
-# Rust build output
 /target/
 /dist/
 /build/
-
-# Local toolchain/cache directories
-/.rustup/
-/.cargo-home/
-
-# Environment and local secrets
+*.exe
+*.dll
+*.pdb
+*.d
+*.ilk
+*.exp
+*.log
+*.tmp
+*.bak
+*.rs.bk
+*.stackdump
 .env
 .env.*
 !.env.example
-!.env.*.example
-
-# Logs, temporary files, and backups
-*.log
-*.tmp
-*.temp
-*.bak
-*.swp
-*.swo
-*~
-
-# Generated scan reports
 /reports/
-/mouse-plus-report.*
-
-# Test and coverage output
 /coverage/
-/lcov.info
 /test-results/
-
-# IDE and operating-system metadata
+/lcov.info
+.vscode/
 .idea/
 .vs/
-.DS_Store
+.rustup/
+.cargo-home/
 Thumbs.db
 Desktop.ini
+.DS_Store
 *.user
 *.suo

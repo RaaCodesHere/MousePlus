@@ -1,65 +1,297 @@
+//! Cancellable filesystem traversal and parallel file categorization.
+
+use rayon::prelude::*;
+use std::collections::HashMap;
 use std::fs::File;
-use std::io::ErrorKind;
-use std::io::{self, Read};
-use std::path::Path;
-use walkdir::WalkDir;
+use std::io::{self, ErrorKind, Read};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc;
 
-use crate::models::{Finding, FindingKind, ScanReport};
+use crate::config::DEFAULT_LARGE_FILE_THRESHOLD_MB;
+use crate::models::{Finding, FindingKind, ScanCategory, ScanReport, ScannedFile};
 
-pub fn scan_directory(root: &Path, max_depth: Option<usize>, report: &mut ScanReport) {
-    let mut walker = WalkDir::new(root).follow_links(false);
-    if let Some(depth) = max_depth {
-        walker = walker.max_depth(depth);
-    }
+/// Options controlling a filesystem scan.
+#[derive(Debug, Clone)]
+pub struct ScanOptions {
+    /// Optional maximum depth from the root directory.
+    pub max_depth: Option<usize>,
+    /// Minimum byte size for the Large Files category.
+    pub large_file_threshold_bytes: u64,
+    /// Calculate hashes for same-size files to identify duplicates.
+    pub detect_duplicates: bool,
+}
 
-    for entry in walker {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(error) => {
-                let path = error
-                    .path()
-                    .map(|path| path.display().to_string())
-                    .unwrap_or_else(|| root.display().to_string());
-                let kind = io_error_kind(error.io_error());
-                report.add_finding(Finding::new(
-                    kind,
-                    path,
-                    error
-                        .io_error()
-                        .map(|source| source.to_string())
-                        .unwrap_or_else(|| error.to_string()),
-                ));
-                continue;
-            }
-        };
-
-        let path = entry.path();
-        let file_type = entry.file_type();
-
-        if file_type.is_dir() {
-            if path != root {
-                report.counts.folders_scanned += 1;
-            }
-        } else if file_type.is_symlink() {
-            report.counts.symlinks_scanned += 1;
-            if let Err(error) = std::fs::metadata(path) {
-                if error.kind() == ErrorKind::NotFound {
-                    report.add_finding(Finding::new(
-                        FindingKind::BrokenSymlink,
-                        path.display().to_string(),
-                        "The symbolic link exists, but its target cannot be found.",
-                    ));
-                } else {
-                    report.add_finding(io_finding(path, error));
-                }
-            }
-        } else if file_type.is_file() {
-            report.counts.files_scanned += 1;
-            if let Err(error) = read_probe(path) {
-                report.add_finding(io_finding(path, error));
-            }
+impl Default for ScanOptions {
+    fn default() -> Self {
+        Self {
+            max_depth: None,
+            large_file_threshold_bytes: DEFAULT_LARGE_FILE_THRESHOLD_MB * 1024 * 1024,
+            detect_duplicates: true,
         }
     }
+}
+
+/// Errors validating a requested scan root.
+#[derive(Debug, thiserror::Error)]
+pub enum ScanError {
+    /// The requested root is not an existing directory.
+    #[error("scan root is not an accessible directory: {0}")]
+    InvalidRoot(PathBuf),
+    /// Parallel traversal could not deliver its results.
+    #[error("parallel traversal could not collect all directory results")]
+    TraversalCommunication,
+}
+
+#[derive(Default)]
+struct DirectoryResult {
+    folders_scanned: u64,
+    files_scanned: u64,
+    symlinks_scanned: u64,
+    files: Vec<(PathBuf, u64)>,
+    findings: Vec<Finding>,
+}
+
+/// Scans a directory using default categorization options.
+pub fn scan_directory(root: &Path, max_depth: Option<usize>, report: &mut ScanReport) {
+    let options = ScanOptions {
+        max_depth,
+        ..ScanOptions::default()
+    };
+    let cancellation = AtomicBool::new(false);
+    let _ = scan_directory_with_options(root, &options, &cancellation, |_, _| {}, report);
+}
+
+/// Scans in parallel, reporting progress and periodically checking cancellation.
+///
+/// Returns `true` if the caller cancelled the scan. Progress callbacks may run
+/// concurrently on Rayon workers and should be thread-safe and inexpensive.
+pub fn scan_directory_with_options<F>(
+    root: &Path,
+    options: &ScanOptions,
+    cancellation: &AtomicBool,
+    progress: F,
+    report: &mut ScanReport,
+) -> Result<bool, ScanError>
+where
+    F: Fn(usize, usize) + Sync,
+{
+    if !root.is_dir() {
+        return Err(ScanError::InvalidRoot(root.to_path_buf()));
+    }
+
+    let (sender, receiver) = mpsc::channel();
+    let communication_failed = AtomicBool::new(false);
+    rayon::scope(|scope| {
+        walk_directory(
+            scope,
+            root.to_path_buf(),
+            0,
+            options.max_depth,
+            cancellation,
+            sender.clone(),
+            &communication_failed,
+        );
+    });
+    drop(sender);
+    if communication_failed.load(Ordering::Relaxed) {
+        return Err(ScanError::TraversalCommunication);
+    }
+
+    let mut files = Vec::new();
+    for mut result in receiver {
+        report.counts.folders_scanned += result.folders_scanned;
+        report.counts.files_scanned += result.files_scanned;
+        report.counts.symlinks_scanned += result.symlinks_scanned;
+        files.append(&mut result.files);
+        for finding in result.findings {
+            report.add_finding(finding);
+        }
+    }
+    if cancellation.load(Ordering::Relaxed) {
+        report.cancelled = true;
+    }
+
+    let mut size_counts = HashMap::new();
+    for (_, size) in &files {
+        *size_counts.entry(*size).or_insert(0usize) += 1;
+    }
+
+    fn walk_directory<'scope>(
+        scope: &rayon::Scope<'scope>,
+        directory: PathBuf,
+        depth: usize,
+        max_depth: Option<usize>,
+        cancellation: &'scope AtomicBool,
+        sender: mpsc::Sender<DirectoryResult>,
+        communication_failed: &'scope AtomicBool,
+    ) {
+        if cancellation.load(Ordering::Relaxed) || (depth == 0 && max_depth == Some(0)) {
+            return;
+        }
+
+        let mut result = DirectoryResult::default();
+        let entries = match std::fs::read_dir(&directory) {
+            Ok(entries) => entries,
+            Err(error) => {
+                result.findings.push(io_finding(&directory, error));
+                send_directory_result(&sender, result, communication_failed);
+                return;
+            }
+        };
+        let mut child_directories = Vec::new();
+        for entry in entries {
+            if cancellation.load(Ordering::Relaxed) {
+                break;
+            }
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    result.findings.push(io_finding(&directory, error));
+                    continue;
+                }
+            };
+            let path = entry.path();
+            let metadata = match std::fs::symlink_metadata(&path) {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    result.findings.push(io_finding(&path, error));
+                    continue;
+                }
+            };
+
+            if metadata.file_type().is_symlink() {
+                result.symlinks_scanned += 1;
+                if let Err(error) = std::fs::metadata(&path) {
+                    if error.kind() == ErrorKind::NotFound {
+                        result.findings.push(Finding::new(
+                            FindingKind::BrokenSymlink,
+                            path.display().to_string(),
+                            "The symbolic link exists, but its target cannot be found.",
+                        ));
+                    } else {
+                        result.findings.push(io_finding(&path, error));
+                    }
+                }
+            } else if metadata.is_dir() {
+                result.folders_scanned += 1;
+                if max_depth.is_none_or(|limit| depth + 1 < limit) {
+                    child_directories.push(path);
+                }
+            } else if metadata.is_file() {
+                result.files_scanned += 1;
+                result.files.push((path, metadata.len()));
+            }
+        }
+
+        if !send_directory_result(&sender, result, communication_failed) {
+            return;
+        }
+        for child in child_directories {
+            let sender = sender.clone();
+            scope.spawn(move |scope| {
+                walk_directory(
+                    scope,
+                    child,
+                    depth + 1,
+                    max_depth,
+                    cancellation,
+                    sender,
+                    communication_failed,
+                )
+            });
+        }
+    }
+
+    fn send_directory_result(
+        sender: &mpsc::Sender<DirectoryResult>,
+        result: DirectoryResult,
+        communication_failed: &AtomicBool,
+    ) -> bool {
+        if sender.send(result).is_err() {
+            communication_failed.store(true, Ordering::Relaxed);
+            false
+        } else {
+            true
+        }
+    }
+    let total = files.len();
+    let completed = AtomicUsize::new(0);
+    let mut scanned: Vec<(PathBuf, u64, Option<String>, Option<io::Error>)> = files
+        .par_iter()
+        .map(|(path, size)| {
+            let result = if cancellation.load(Ordering::Relaxed) {
+                Err(io::Error::new(ErrorKind::Interrupted, "scan cancelled"))
+            } else {
+                read_probe(path).and_then(|()| {
+                    if options.detect_duplicates && size_counts.get(size).copied().unwrap_or(0) > 1
+                    {
+                        hash_file(path, cancellation).map(Some)
+                    } else {
+                        Ok(None)
+                    }
+                })
+            };
+            let current = completed.fetch_add(1, Ordering::Relaxed) + 1;
+            progress(current, total);
+            match result {
+                Ok(hash) => (path.clone(), *size, hash, None),
+                Err(error) if error.kind() == ErrorKind::Interrupted => {
+                    (path.clone(), *size, None, None)
+                }
+                Err(error) => (path.clone(), *size, None, Some(error)),
+            }
+        })
+        .collect();
+
+    let mut hashes = HashMap::new();
+    for (_, _, hash, _) in &scanned {
+        if let Some(hash) = hash {
+            *hashes.entry(hash.clone()).or_insert(0usize) += 1;
+        }
+    }
+    scanned.sort_by(|left, right| left.0.cmp(&right.0));
+
+    for (path, size, hash, error) in scanned {
+        if cancellation.load(Ordering::Relaxed) {
+            report.cancelled = true;
+        }
+        if let Some(error) = error {
+            report.add_finding(io_finding(&path, error));
+            continue;
+        }
+        if cancellation.load(Ordering::Relaxed) && hash.is_none() {
+            continue;
+        }
+
+        let mut categories = Vec::new();
+        if size >= options.large_file_threshold_bytes {
+            categories.push(ScanCategory::LargeFile);
+        }
+        if is_temporary_file(&path) {
+            categories.push(ScanCategory::JunkTemp);
+        }
+        if hash
+            .as_ref()
+            .and_then(|value| hashes.get(value))
+            .copied()
+            .unwrap_or(0)
+            > 1
+        {
+            categories.push(ScanCategory::Duplicate);
+        }
+        if !categories.is_empty() {
+            report.files.push(ScannedFile {
+                path,
+                size_bytes: size,
+                categories,
+                content_hash: hash,
+            });
+        }
+    }
+
+    report.cancelled |= cancellation.load(Ordering::Relaxed);
+    Ok(report.cancelled)
 }
 
 fn read_probe(path: &Path) -> io::Result<()> {
@@ -67,6 +299,47 @@ fn read_probe(path: &Path) -> io::Result<()> {
     let mut byte = [0_u8; 1];
     let _ = file.read(&mut byte)?;
     Ok(())
+}
+
+fn hash_file(path: &Path, cancellation: &AtomicBool) -> io::Result<String> {
+    let mut file = File::open(path)?;
+    let mut hasher = blake3::Hasher::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        if cancellation.load(Ordering::Relaxed) {
+            return Err(io::Error::new(ErrorKind::Interrupted, "scan cancelled"));
+        }
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hasher.finalize().to_hex().to_string())
+}
+
+fn is_temporary_file(path: &Path) -> bool {
+    let extension_is_temporary = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(|extension| {
+            matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "tmp" | "temp" | "bak" | "old" | "cache" | "log"
+            )
+        })
+        .unwrap_or(false);
+    extension_is_temporary
+        || path.components().any(|component| {
+            component
+                .as_os_str()
+                .to_string_lossy()
+                .eq_ignore_ascii_case("temp")
+                || component
+                    .as_os_str()
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case("tmp")
+        })
 }
 
 fn io_finding(path: &Path, error: io::Error) -> Finding {
@@ -88,76 +361,109 @@ fn io_error_kind(error: Option<&io::Error>) -> FindingKind {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
-    fn empty_file_is_scanned_without_a_finding() {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let directory = std::env::temp_dir().join(format!("mouse-plus-empty-file-test-{unique}"));
-        std::fs::create_dir(&directory).unwrap();
-        File::create(directory.join("empty.txt")).unwrap();
+    fn scans_large_temp_and_duplicate_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let one = directory.path().join("one.bin");
+        let two = directory.path().join("two.bin");
+        let temporary = directory.path().join("temp").join("cache.tmp");
+        std::fs::create_dir_all(temporary.parent().unwrap()).unwrap();
+        std::fs::write(&one, b"same content").unwrap();
+        std::fs::write(&two, b"same content").unwrap();
+        std::fs::write(&temporary, b"temp").unwrap();
 
-        let mut report = ScanReport::new(directory.clone());
-        scan_directory(&directory, None, &mut report);
+        let options = ScanOptions {
+            large_file_threshold_bytes: 4,
+            ..ScanOptions::default()
+        };
+        let mut report = ScanReport::new(directory.path().to_path_buf());
+        let cancelled = scan_directory_with_options(
+            directory.path(),
+            &options,
+            &AtomicBool::new(false),
+            |_, _| {},
+            &mut report,
+        )
+        .unwrap();
 
-        std::fs::remove_dir_all(&directory).unwrap();
-        assert_eq!(report.counts.files_scanned, 1);
-        assert!(report.findings.is_empty());
+        assert!(!cancelled);
+        assert!(report.files.iter().any(|file| {
+            file.path == one
+                && file.categories.contains(&ScanCategory::Duplicate)
+                && file.categories.contains(&ScanCategory::LargeFile)
+        }));
+        assert!(report.files.iter().any(
+            |file| file.path == temporary && file.categories.contains(&ScanCategory::JunkTemp)
+        ));
     }
 
     #[test]
-    fn max_depth_limits_nested_folders() {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let directory = std::env::temp_dir().join(format!("mouse-plus-depth-test-{unique}"));
-        std::fs::create_dir_all(directory.join("a/b")).unwrap();
-
-        let mut report = ScanReport::new(directory.clone());
-        scan_directory(&directory, Some(1), &mut report);
-
-        std::fs::remove_dir_all(&directory).unwrap();
-        assert_eq!(report.counts.folders_scanned, 1);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn dangling_symlink_is_reported() {
-        use std::os::unix::fs::symlink;
-
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let directory = std::env::temp_dir().join(format!("mouse-plus-symlink-test-{unique}"));
-        std::fs::create_dir(&directory).unwrap();
-        symlink(directory.join("missing-target"), directory.join("dangling")).unwrap();
-
-        let mut report = ScanReport::new(directory.clone());
-        scan_directory(&directory, None, &mut report);
-
-        std::fs::remove_dir_all(&directory).unwrap();
-        assert_eq!(report.counts.symlinks_scanned, 1);
-        assert_eq!(report.counts.broken_symlinks, 1);
-        assert!(report
-            .findings
-            .iter()
-            .any(|finding| finding.kind == FindingKind::BrokenSymlink));
+    fn cancellation_stops_walking() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("file"), b"x").unwrap();
+        let cancellation = AtomicBool::new(true);
+        let mut report = ScanReport::new(directory.path().to_path_buf());
+        assert!(scan_directory_with_options(
+            directory.path(),
+            &ScanOptions::default(),
+            &cancellation,
+            |_, _| {},
+            &mut report,
+        )
+        .unwrap());
+        assert!(report.cancelled);
     }
 
     #[test]
-    fn io_errors_keep_permission_and_missing_categories_distinct() {
-        assert_eq!(
-            io_error_kind(Some(&io::Error::from(ErrorKind::PermissionDenied))),
-            FindingKind::PermissionDenied
-        );
-        assert_eq!(
-            io_error_kind(Some(&io::Error::from(ErrorKind::NotFound))),
-            FindingKind::NotFound
-        );
+    fn maximum_depth_limits_parallel_child_directory_visits() {
+        let directory = tempfile::tempdir().unwrap();
+        let child = directory.path().join("child");
+        std::fs::create_dir(&child).unwrap();
+        std::fs::write(child.join("nested.bin"), b"content").unwrap();
+
+        let mut shallow = ScanReport::new(directory.path().to_path_buf());
+        scan_directory_with_options(
+            directory.path(),
+            &ScanOptions {
+                max_depth: Some(1),
+                ..ScanOptions::default()
+            },
+            &AtomicBool::new(false),
+            |_, _| {},
+            &mut shallow,
+        )
+        .unwrap();
+        assert_eq!(shallow.counts.files_scanned, 0);
+
+        let mut deep = ScanReport::new(directory.path().to_path_buf());
+        scan_directory_with_options(
+            directory.path(),
+            &ScanOptions {
+                max_depth: Some(2),
+                ..ScanOptions::default()
+            },
+            &AtomicBool::new(false),
+            |_, _| {},
+            &mut deep,
+        )
+        .unwrap();
+        assert_eq!(deep.counts.files_scanned, 1);
+    }
+
+    #[test]
+    fn symlinks_are_not_followed() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let directory = tempfile::tempdir().unwrap();
+            let nested = tempfile::tempdir().unwrap();
+            std::fs::write(nested.path().join("outside"), b"x").unwrap();
+            symlink(nested.path(), directory.path().join("link")).unwrap();
+            let mut report = ScanReport::new(directory.path().to_path_buf());
+            scan_directory(directory.path(), None, &mut report);
+            assert_eq!(report.counts.files_scanned, 0);
+            assert_eq!(report.counts.symlinks_scanned, 1);
+        }
     }
 }

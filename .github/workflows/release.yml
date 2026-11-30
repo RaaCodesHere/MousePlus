@@ -1,0 +1,51 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  windows-release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - name: Build release binaries
+        shell: bash
+        run: cargo build --release --bin mouse-plus --bin mouse-plus-gui
+      - name: Package binaries and checksums
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp target/release/mouse-plus.exe target/release/mouse-plus-gui.exe README.md LICENSE dist/
+          archive="dist/mouse-plus-${GITHUB_REF_NAME}-windows-x64.zip"
+          python - "$archive" <<'PY'
+          import hashlib
+          import sys
+          import zipfile
+          from pathlib import Path
+
+          archive = Path(sys.argv[1])
+          with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as package:
+              for name in ("mouse-plus.exe", "mouse-plus-gui.exe", "README.md", "LICENSE"):
+                  package.write(Path("dist") / name, name)
+          digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+          archive.with_suffix(archive.suffix + ".sha256").write_text(
+              f"{digest}  {archive.name}\n", encoding="ascii"
+          )
+          PY
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/*.zip dist/*.sha256 \
+            --title "Mouse+ $GITHUB_REF_NAME" \
+            --generate-notes

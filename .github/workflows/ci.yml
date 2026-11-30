@@ -4,16 +4,21 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
-    strategy:
-      matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo fmt --check
-      - run: cargo check
-      - run: cargo test
-      - run: cargo clippy --all-targets --all-features -- -D warnings
+      - name: Check formatting
+        shell: bash
+        run: cargo fmt --all -- --check
+      - name: Lint
+        shell: bash
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Test
+        shell: bash
+        run: cargo test

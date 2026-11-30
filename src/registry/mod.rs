@@ -1,5 +1,8 @@
+//! Read-only inspection of Windows uninstall registry entries.
+
 use crate::models::ScanReport;
 
+/// Adds missing uninstall install-location findings to the scan report.
 pub fn scan(report: &mut ScanReport) {
     #[cfg(windows)]
     windows::scan(report);
