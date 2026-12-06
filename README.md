@@ -2,12 +2,10 @@
 
 ![Mouse+ mascot](assets/mouse-plus-logo.png)
 
-Mouse+ is a small, read-only Windows disk scanner for finding large files,
-duplicates, temporary files, and broken paths, with an optional read-only scan
-of uninstall registry entries. Review findings first; the scanner never
-modifies scanned files or registry values.
-
-Current package version: **0.1.1 (unreleased)**.
+Mouse+ is a Windows disk scanner for finding large files, duplicates,
+temporary files, and broken paths, with an optional uninstall registry scan.
+Scans are read-only; cleanup is a separate, previewed step requiring
+confirmation (`--yes` in the CLI).
 
 ## Screenshots
 
@@ -21,8 +19,14 @@ extract the ZIP, and open `mouse-plus-gui.exe`.
 To build and install from source with one command:
 
 ```sh
-cargo install --git https://github.com/RaaCodesHere/MousePlus.git --bin mouse-plus-gui
+cargo install --git https://github.com/RaaCodesHere/MousePlus.git --bin mouse-plus --bin mouse-plus-gui
 ```
+
+## Windows SmartScreen
+
+The release binaries are unsigned, so Windows SmartScreen may show a warning.
+SHA256 checksums for release archives are published alongside each release.
+You can also build the binaries from source using the instructions below.
 
 ## Features
 
@@ -90,15 +94,17 @@ Supported settings:
 | `large_file_threshold_mb` | `500` | Minimum size shown in Large Files. |
 | `include_registry` | `true` | Include read-only uninstall registry checks. |
 
-`no_registry = true` or `include_registry = false` disables registry checks.
+Registry checks run only when both `no_registry = false` and
+`include_registry = true`. Setting `no_registry = true` or
+`include_registry = false` disables the checks.
 
 ## Safety and cleanup
 
-Disk and registry scans are read-only. Cleanup is opt-in and limited to selected
-files inside the scan root. Mouse+ refuses cleanup of Windows/system directories,
-the scan root itself, and paths outside the scan root. The default is preview
-only; deletion requires an explicit confirmation. Cleanup attempts are recorded
-in the application log. Registry entries are never changed.
+Scans are read-only; cleanup is a separate, previewed step requiring confirmation
+(`--yes` in the CLI). Cleanup is limited to selected files inside the scan root.
+Mouse+ refuses cleanup of Windows/system directories, the scan root itself, and
+paths outside the scan root. Cleanup attempts are recorded in the application
+log. Registry entries are never changed.
 
 The scanner reports I/O errors instead of silently treating inaccessible paths
 as clean. A scan cannot validate application-specific file integrity.
