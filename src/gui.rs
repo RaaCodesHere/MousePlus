@@ -11,7 +11,6 @@ mod windows_gui {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{self, Receiver};
     use std::sync::Arc;
-    use std::time::Instant;
 
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::{
@@ -36,7 +35,8 @@ mod windows_gui {
 
     use crate::config::{self, Config};
     use crate::models::{ScanCategory, ScanReport};
-    use crate::{registry, report, scanner};
+    use crate::report;
+    use crate::scan::{self, ScanErrorAction, ScanIssue, ScanLogStage, ScanRequest};
 
     const PATH_ID: usize = 1001;
     const DEPTH_ID: usize = 1002;
@@ -548,6 +548,7 @@ mod windows_gui {
         };
         let no_registry = !is_checked(registry_check());
         let debug = is_checked(debug_check());
+        let settings = read_settings_or_default();
 
         let cancellation = Arc::new(AtomicBool::new(false));
         let (sender, receiver) = mpsc::channel();
@@ -564,16 +565,16 @@ mod windows_gui {
 
         let window = main_window() as usize;
         std::thread::spawn(move || {
-            let started = Instant::now();
-            let mut report = ScanReport::new(path.clone());
-            let log_error = config::log_action("scan", &path, "started").err();
-            let options = scanner::ScanOptions {
-                max_depth,
-                ..scanner::ScanOptions::default()
-            };
-            if let Err(error) = scanner::scan_directory_with_options(
-                &path,
-                &options,
+            let mut start_log_error = None;
+            let mut completion_log_error = None;
+            let mut outcome = scan::run(
+                ScanRequest {
+                    root: &path,
+                    config: &settings,
+                    max_depth,
+                    no_registry,
+                    log_cancellation: false,
+                },
                 &cancellation,
                 |done, total| {
                     if (done % 32 == 0 || done == total)
@@ -586,43 +587,54 @@ mod windows_gui {
                         }
                     }
                 },
-                &mut report,
-            ) {
-                report.add_finding(crate::models::Finding::new(
-                    crate::models::FindingKind::OtherIoError,
-                    path.display().to_string(),
-                    error.to_string(),
-                ));
+                |report, issue| {
+                    match issue {
+                        ScanIssue::Scanner(_) => append_scan_issue(report, &path, issue),
+                        ScanIssue::ActionLog { stage, source } => match stage {
+                            ScanLogStage::Started => {
+                                start_log_error = Some(source.to_string());
+                            }
+                            ScanLogStage::Completed => {
+                                completion_log_error = Some(source.to_string());
+                            }
+                        },
+                    }
+                    ScanErrorAction::Continue
+                },
+                |report| {
+                    if debug {
+                        let log_path = config::data_dir().join("mouse-plus.log");
+                        if let Err(error) =
+                            report::write_debug_log(&log_path, &path, report, max_depth, no_registry)
+                        {
+                            report.add_finding(crate::models::Finding::new(
+                                crate::models::FindingKind::OtherIoError,
+                                log_path.display().to_string(),
+                                format!(
+                                    "Scan completed, but the debug log could not be written: {error}"
+                                ),
+                            ));
+                        }
+                    }
+                },
+            );
+            let mut report = outcome.report;
+            if let Some(issue) = outcome.error.take() {
+                append_scan_issue(&mut report, &path, &issue);
             }
-            if !no_registry && !report.cancelled {
-                registry::scan(&mut report);
+            if let Some(error) = start_log_error {
+                append_action_log_finding(
+                    &mut report,
+                    ScanLogStage::Started,
+                    &error,
+                );
             }
-            report.elapsed_seconds = started.elapsed().as_secs_f64();
-            if debug {
-                let log_path = config::data_dir().join("mouse-plus.log");
-                if let Err(error) =
-                    report::write_debug_log(&log_path, &path, &report, max_depth, no_registry)
-                {
-                    report.add_finding(crate::models::Finding::new(
-                        crate::models::FindingKind::OtherIoError,
-                        log_path.display().to_string(),
-                        format!("Scan completed, but the debug log could not be written: {error}"),
-                    ));
-                }
-            }
-            if let Some(error) = log_error {
-                report.add_finding(crate::models::Finding::new(
-                    crate::models::FindingKind::OtherIoError,
-                    config::action_log_path().display().to_string(),
-                    format!("Could not record the scan start: {error}"),
-                ));
-            }
-            if let Err(error) = config::log_action("scan", &path, "completed") {
-                report.add_finding(crate::models::Finding::new(
-                    crate::models::FindingKind::OtherIoError,
-                    config::action_log_path().display().to_string(),
-                    format!("Could not record scan completion: {error}"),
-                ));
+            if let Some(error) = completion_log_error {
+                append_action_log_finding(
+                    &mut report,
+                    ScanLogStage::Completed,
+                    &error,
+                );
             }
             if sender.send(GuiEvent::Completed(report)).is_ok() {
                 // SAFETY: HWND is an opaque system handle and this async message
@@ -632,6 +644,39 @@ mod windows_gui {
                 }
             }
         });
+    }
+
+    fn append_action_log_finding(report: &mut ScanReport, stage: ScanLogStage, error: &str) {
+        let action = match stage {
+            ScanLogStage::Started => "scan start",
+            ScanLogStage::Completed => "scan completion",
+        };
+        report.add_finding(crate::models::Finding::new(
+            crate::models::FindingKind::OtherIoError,
+            config::action_log_path().display().to_string(),
+            format!("Could not record the {action}: {error}"),
+        ));
+    }
+
+    fn append_scan_issue(report: &mut ScanReport, root: &std::path::Path, issue: &ScanIssue) {
+        let (path, detail) = match issue {
+            ScanIssue::Scanner(error) => (root.display().to_string(), error.to_string()),
+            ScanIssue::ActionLog { stage, source } => {
+                let action = match stage {
+                    ScanLogStage::Started => "scan start",
+                    ScanLogStage::Completed => "scan completion",
+                };
+                (
+                    config::action_log_path().display().to_string(),
+                    format!("Could not record the {action}: {source}"),
+                )
+            }
+        };
+        report.add_finding(crate::models::Finding::new(
+            crate::models::FindingKind::OtherIoError,
+            path,
+            detail,
+        ));
     }
 
     // SAFETY: Invoked on the GUI thread; cancellation is shared atomically with the worker.
@@ -1166,23 +1211,10 @@ mod windows_gui {
 
     fn read_settings_or_default() -> Config {
         let path = config::default_config_path();
-        match std::fs::read_to_string(&path) {
-            Ok(content) => match toml::from_str(&content) {
-                Ok(settings) => settings,
-                Err(error) => {
-                    // SAFETY: Settings are read during WM_CREATE on the GUI thread.
-                    unsafe {
-                        show_error(&format!(
-                            "Could not read settings in {}:\r\n{error}\r\n\r\nDefault settings will be used.",
-                            path.display()
-                        ));
-                    }
-                    Config::default()
-                }
-            },
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Config::default(),
+        match config::load_config(&path) {
+            Ok(settings) => settings,
             Err(error) => {
-                // SAFETY: Settings are read during WM_CREATE on the GUI thread.
+                // SAFETY: Called on the GUI thread.
                 unsafe {
                     show_error(&format!(
                         "Could not read settings in {}:\r\n{error}\r\n\r\nDefault settings will be used.",

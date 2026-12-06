@@ -41,8 +41,10 @@ mouse-plus --help
 mouse-plus scan "C:\Users\You\Downloads" --json report.json
 mouse-plus report --input report.json --format html --output report.html
 mouse-plus registry
-mouse-plus clean --dry-run
+mouse-plus clean
 ```
+
+Cleanup commands show a preview by default. Pass `--yes` to confirm removal.
 
 The GUI has categorized views for Large Files, Duplicates, Junk and Temp, and
 Registry findings, with JSON, CSV, and HTML report export. Scans run in the

@@ -7,13 +7,12 @@ use std::env;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
 
 use crate::config;
 use crate::models::ScanReport;
 use crate::registry;
 use crate::report;
-use crate::scanner::{self, ScanOptions};
+use crate::scan::{self, ScanErrorAction, ScanRequest};
 
 /// Command-line options for Mouse+.
 #[derive(Debug, Clone, Parser)]
@@ -124,9 +123,6 @@ pub struct CleanArgs {
     /// Explicit files to preview or remove, relative to `--path` or absolute.
     #[arg(value_name = "FILE")]
     pub files: Vec<PathBuf>,
-    /// Print the preview without performing cleanup.
-    #[arg(long, conflicts_with = "yes")]
-    pub dry_run: bool,
     /// Confirm the displayed cleanup; only regular files inside the root can be removed.
     #[arg(long, requires = "path")]
     pub yes: bool,
@@ -163,9 +159,6 @@ pub struct ConfirmArgs {
     /// Remove config and application data after displaying the target.
     #[arg(long)]
     pub yes: bool,
-    /// Show the target and do not remove it.
-    #[arg(long, conflicts_with = "yes")]
-    pub dry_run: bool,
 }
 
 /// Parses and executes the CLI.
@@ -217,11 +210,6 @@ pub fn run_scan(args: ScanArgs) -> Result<()> {
         );
     }
 
-    let options = ScanOptions {
-        max_depth,
-        large_file_threshold_bytes: loaded.large_file_threshold_mb * 1024 * 1024,
-        ..ScanOptions::default()
-    };
     let cancelled = Arc::new(AtomicBool::new(false));
     let interrupt = Arc::clone(&cancelled);
     ctrlc::set_handler(move || interrupt.store(true, Ordering::Relaxed))
@@ -233,32 +221,26 @@ pub fn run_scan(args: ScanArgs) -> Result<()> {
             .context("invalid progress display template")?,
     );
     progress.set_message(format!("Scanning {}", root.display()));
-    let mut report = ScanReport::new(root.clone());
-    let started = Instant::now();
-    config::log_action("scan", &root, "started")?;
-    scanner::scan_directory_with_options(
-        &root,
-        &options,
+    let mut outcome = scan::run(
+        ScanRequest {
+            root: &root,
+            config: &loaded,
+            max_depth,
+            no_registry,
+            log_cancellation: true,
+        },
         &cancelled,
         |done, total| {
             progress.set_length(total as u64);
             progress.set_position(done as u64);
         },
-        &mut report,
-    )?;
-    if !no_registry {
-        registry::scan(&mut report);
+        |_, _| ScanErrorAction::Abort,
+        |_| {},
+    );
+    if let Some(error) = outcome.error.take() {
+        return Err(error.into());
     }
-    report.elapsed_seconds = started.elapsed().as_secs_f64();
-    config::log_action(
-        "scan",
-        &root,
-        if report.cancelled {
-            "cancelled"
-        } else {
-            "completed"
-        },
-    )?;
+    let report = outcome.report;
     if report.cancelled {
         progress.abandon_with_message("Scan cancelled");
     } else {
@@ -336,7 +318,7 @@ fn run_config() -> Result<()> {
 }
 
 fn run_clean(args: CleanArgs) -> Result<()> {
-    let perform = args.yes && !args.dry_run;
+    let perform = args.yes;
     match (args.path, args.files.is_empty()) {
         (Some(path), false) => {
             let root = normalize_path(&path);
@@ -414,5 +396,11 @@ mod tests {
     #[test]
     fn cli_command_arguments_are_unambiguous() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn no_op_dry_run_flags_are_not_accepted() {
+        assert!(Cli::try_parse_from(["mouse-plus", "clean", "--dry-run"]).is_err());
+        assert!(Cli::try_parse_from(["mouse-plus", "uninstall", "--dry-run"]).is_err());
     }
 }

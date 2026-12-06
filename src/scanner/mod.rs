@@ -8,11 +8,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 
-use crate::config::DEFAULT_LARGE_FILE_THRESHOLD_MB;
+use crate::config::{Config, DEFAULT_LARGE_FILE_THRESHOLD_MB};
 use crate::models::{Finding, FindingKind, ScanCategory, ScanReport, ScannedFile};
 
 /// Options controlling a filesystem scan.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScanOptions {
     /// Optional maximum depth from the root directory.
     pub max_depth: Option<usize>,
@@ -20,6 +20,17 @@ pub struct ScanOptions {
     pub large_file_threshold_bytes: u64,
     /// Calculate hashes for same-size files to identify duplicates.
     pub detect_duplicates: bool,
+}
+
+impl ScanOptions {
+    /// Builds scan options from settings and the effective directory depth.
+    pub fn from_config(config: &Config, max_depth: Option<usize>) -> Self {
+        Self {
+            max_depth,
+            large_file_threshold_bytes: config.large_file_threshold_mb * 1024 * 1024,
+            detect_duplicates: true,
+        }
+    }
 }
 
 impl Default for ScanOptions {
@@ -62,13 +73,17 @@ struct DirectoryResult {
 }
 
 /// Scans a directory using default categorization options.
-pub fn scan_directory(root: &Path, max_depth: Option<usize>, report: &mut ScanReport) {
+pub fn scan_directory(
+    root: &Path,
+    max_depth: Option<usize>,
+    report: &mut ScanReport,
+) -> Result<bool, ScanError> {
     let options = ScanOptions {
         max_depth,
         ..ScanOptions::default()
     };
     let cancellation = AtomicBool::new(false);
-    let _ = scan_directory_with_options(root, &options, &cancellation, |_, _| {}, report);
+    scan_directory_with_options(root, &options, &cancellation, |_, _| {}, report)
 }
 
 /// Scans in parallel, reporting progress and periodically checking cancellation.
@@ -462,6 +477,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cli_and_gui_config_mapping_produces_the_same_scan_options() {
+        let config = Config {
+            max_depth: Some(4),
+            large_file_threshold_mb: 12,
+            ..Config::default()
+        };
+
+        let cli_options = ScanOptions::from_config(&config, config.max_depth);
+        let gui_options = ScanOptions::from_config(&config, config.max_depth);
+
+        assert_eq!(cli_options, gui_options);
+        assert_eq!(cli_options.max_depth, Some(4));
+        assert_eq!(cli_options.large_file_threshold_bytes, 12 * 1024 * 1024);
+        assert_eq!(gui_options.large_file_threshold_bytes, 12 * 1024 * 1024);
+        assert!(cli_options.detect_duplicates);
+    }
+
+    #[test]
     fn scans_large_temp_and_duplicate_files() {
         let directory = tempfile::tempdir().unwrap();
         let one = directory.path().join("one.bin");
@@ -515,6 +548,19 @@ mod tests {
     }
 
     #[test]
+    fn compatibility_wrapper_returns_scan_errors() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("not-a-directory");
+        std::fs::write(&file, b"file").unwrap();
+        let mut report = ScanReport::new(file.clone());
+
+        assert!(matches!(
+            scan_directory(&file, None, &mut report),
+            Err(ScanError::InvalidRoot(_))
+        ));
+    }
+
+    #[test]
     fn maximum_depth_limits_parallel_child_directory_visits() {
         let directory = tempfile::tempdir().unwrap();
         let child = directory.path().join("child");
@@ -560,7 +606,7 @@ mod tests {
             std::fs::write(nested.path().join("outside"), b"x").unwrap();
             symlink(nested.path(), directory.path().join("link")).unwrap();
             let mut report = ScanReport::new(directory.path().to_path_buf());
-            scan_directory(directory.path(), None, &mut report);
+            scan_directory(directory.path(), None, &mut report).unwrap();
             assert_eq!(report.counts.files_scanned, 0);
             assert_eq!(report.counts.symlinks_scanned, 1);
         }
