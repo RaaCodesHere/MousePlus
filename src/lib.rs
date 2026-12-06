@@ -12,6 +12,8 @@ pub mod models;
 pub mod registry;
 /// Report rendering and serialization.
 pub mod report;
+/// Shared scan orchestration for front ends.
+pub mod scan;
 /// Cancellable filesystem scanning with parallel file analysis.
 pub mod scanner;
 

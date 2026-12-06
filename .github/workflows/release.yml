@@ -6,25 +6,38 @@ on:
       - "v*"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   windows-release:
     runs-on: windows-latest
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          toolchain: stable
+          target: x86_64-pc-windows-msvc
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.x"
+      - name: Verify release tag matches package version
+        shell: bash
+        run: |
+          expected_tag="v$(python -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')"
+          if [[ "$GITHUB_REF_NAME" != "$expected_tag" ]]; then
+            echo "Release tag $GITHUB_REF_NAME does not match package version tag $expected_tag" >&2
+            exit 1
+          fi
       - name: Build release binaries
         shell: bash
-        run: cargo build --release --bin mouse-plus --bin mouse-plus-gui
+        run: cargo build --release --target x86_64-pc-windows-msvc --bin mouse-plus --bin mouse-plus-gui
       - name: Package binaries and checksums
         shell: bash
         run: |
           mkdir -p dist
-          cp target/release/mouse-plus.exe target/release/mouse-plus-gui.exe README.md LICENSE dist/
+          cp target/x86_64-pc-windows-msvc/release/mouse-plus.exe target/x86_64-pc-windows-msvc/release/mouse-plus-gui.exe README.md LICENSE dist/
           archive="dist/mouse-plus-${GITHUB_REF_NAME}-windows-x64.zip"
           python - "$archive" <<'PY'
           import hashlib

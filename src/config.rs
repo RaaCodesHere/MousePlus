@@ -207,7 +207,8 @@ pub enum CleanError {
 /// Previews or deletes only selected regular files contained by `root`.
 ///
 /// The caller must display the preview and obtain confirmation before setting
-/// `perform` to true.
+/// `perform` to true. Read-only attributes do not block an explicitly
+/// confirmed removal; filesystem errors are returned if the OS denies it.
 pub fn clean_selected(
     root: &Path,
     selected: &[PathBuf],
@@ -228,10 +229,16 @@ pub fn clean_selected(
         } else {
             canonical_root.join(selected_path)
         };
-        let metadata = std::fs::symlink_metadata(&candidate).map_err(|source| CleanError::Io {
-            path: candidate.clone(),
-            source,
-        })?;
+        let metadata = match std::fs::symlink_metadata(&candidate) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(source) => {
+                return Err(CleanError::Io {
+                    path: candidate.clone(),
+                    source,
+                });
+            }
+        };
         if !metadata.file_type().is_file() {
             return Err(CleanError::UnsafePath(candidate));
         }
@@ -329,6 +336,150 @@ fn windows_path_starts_with(path: &Path, base: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cleanup_rejects_files_outside_scan_root() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("root");
+        let outside = directory.path().join("outside.txt");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(&outside, b"keep").unwrap();
+
+        assert!(matches!(
+            clean_selected(&root, std::slice::from_ref(&outside), true),
+            Err(CleanError::UnsafePath(_))
+        ));
+        assert!(outside.is_file());
+    }
+
+    #[test]
+    fn cleanup_rejects_parent_directory_traversal() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("root");
+        let outside = directory.path().join("outside.txt");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(&outside, b"keep").unwrap();
+        let traversal = PathBuf::from("..").join("outside.txt");
+
+        assert!(matches!(
+            clean_selected(&root, &[traversal], true),
+            Err(CleanError::UnsafePath(_))
+        ));
+        assert!(outside.is_file());
+    }
+
+    #[test]
+    fn cleanup_rejects_symlink_to_outside_root_without_removing_target() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("root");
+        let outside = directory.path().join("outside.txt");
+        let link = root.join("outside-link.txt");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(&outside, b"keep").unwrap();
+
+        #[cfg(windows)]
+        let link_result = std::os::windows::fs::symlink_file(&outside, &link);
+        #[cfg(unix)]
+        let link_result = std::os::unix::fs::symlink(&outside, &link);
+        #[cfg(not(any(windows, unix)))]
+        let link_result: std::io::Result<()> = Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "file symlinks are unsupported on this platform",
+        ));
+
+        if let Err(error) = link_result {
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::Unsupported
+            ) || error.raw_os_error() == Some(1314)
+            {
+                eprintln!("skipping symlink cleanup test: {error}");
+                return;
+            }
+            panic!("could not create test symlink: {error}");
+        }
+
+        assert!(matches!(
+            clean_selected(&root, &[PathBuf::from("outside-link.txt")], true),
+            Err(CleanError::UnsafePath(_))
+        ));
+        assert!(outside.is_file());
+        assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cleanup_rejects_junction_to_outside_root_without_removing_target() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("root");
+        let outside = directory.path().join("outside");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        let target_file = outside.join("keep.txt");
+        std::fs::write(&target_file, b"keep").unwrap();
+        let link = root.join("outside-junction");
+        junction::create(&outside, &link).unwrap();
+
+        assert!(matches!(
+            clean_selected(&root, &[PathBuf::from("outside-junction")], true),
+            Err(CleanError::UnsafePath(_))
+        ));
+        assert!(target_file.is_file());
+        assert!(link.exists());
+    }
+
+    #[test]
+    fn cleanup_skips_missing_files_and_continues_batch() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        let existing = root.join("existing.txt");
+        std::fs::write(&existing, b"remove").unwrap();
+        let missing = PathBuf::from("missing.txt");
+
+        let actions =
+            clean_selected(&root, &[missing, PathBuf::from("existing.txt")], true).unwrap();
+
+        assert_eq!(actions.len(), 1);
+        assert_eq!(
+            actions[0].path.file_name(),
+            Some(std::ffi::OsStr::new("existing.txt"))
+        );
+        assert!(actions[0].deleted);
+        assert!(!existing.exists());
+    }
+
+    #[cfg(windows)]
+    // This project is Windows-only; clearing readonly is appropriate for test cleanup.
+    #[allow(clippy::permissions_set_readonly_false)]
+    #[test]
+    fn cleanup_attempts_confirmed_removal_of_read_only_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        let file = root.join("readonly.txt");
+        std::fs::write(&file, b"keep").unwrap();
+        let mut permissions = std::fs::metadata(&file).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&file, permissions).unwrap();
+
+        match clean_selected(&root, &[PathBuf::from("readonly.txt")], true) {
+            Ok(actions) => {
+                assert_eq!(actions.len(), 1);
+                assert!(actions[0].deleted);
+                assert!(!file.exists());
+            }
+            Err(CleanError::Io { source, .. })
+                if source.kind() == std::io::ErrorKind::PermissionDenied =>
+            {
+                assert!(file.is_file());
+                let mut permissions = std::fs::metadata(&file).unwrap().permissions();
+                permissions.set_readonly(false);
+                std::fs::set_permissions(&file, permissions).unwrap();
+            }
+            other => panic!("expected removal or a permission error, got {other:?}"),
+        }
+    }
 
     #[cfg(windows)]
     #[test]

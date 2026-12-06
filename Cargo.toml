@@ -1,6 +1,6 @@
 [package]
 name = "mouse-plus"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "A safe Windows disk scanner for large files, duplicates, temporary files, and registry entries."
 license = "MIT"
