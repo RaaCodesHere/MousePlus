@@ -346,7 +346,7 @@ mod tests {
         std::fs::write(&outside, b"keep").unwrap();
 
         assert!(matches!(
-            clean_selected(&root, &[outside.clone()], true),
+            clean_selected(&root, std::slice::from_ref(&outside), true),
             Err(CleanError::UnsafePath(_))
         ));
         assert!(outside.is_file());
@@ -450,6 +450,8 @@ mod tests {
     }
 
     #[cfg(windows)]
+    // This project is Windows-only; clearing readonly is appropriate for test cleanup.
+    #[allow(clippy::permissions_set_readonly_false)]
     #[test]
     fn cleanup_attempts_confirmed_removal_of_read_only_file() {
         let directory = tempfile::tempdir().unwrap();

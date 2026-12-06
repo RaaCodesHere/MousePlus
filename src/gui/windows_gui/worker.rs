@@ -24,9 +24,7 @@ pub(super) unsafe fn process_worker_events(window: HWND) {
             GuiEvent::Completed(report) => {
                 let mut output = format_report(&report);
                 if report.cancelled {
-                    output.push_str(
-                        "\r\n\r\nScan cancelled; displayed results may be incomplete.",
-                    );
+                    output.push_str("\r\n\r\nScan cancelled; displayed results may be incomplete.");
                 }
                 GUI_STATE.with(|state| {
                     let mut state = state.borrow_mut();

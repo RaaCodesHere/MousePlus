@@ -17,16 +17,16 @@ pub(super) unsafe fn export_report_format(format: &str) {
     let Some(path) = choose_save_path(&title, format, &default_name) else {
         return;
     };
-    let writer: fn(&ScanReport, &std::path::Path) -> Result<(), report::ReportError> =
-        match format {
-            "json" => report::write_json,
-            "csv" => report::write_csv,
-            "html" => report::write_html,
-            _ => {
-                set_results("Unsupported report format.");
-                return;
-            }
-        };
+    let writer: fn(&ScanReport, &std::path::Path) -> Result<(), report::ReportError> = match format
+    {
+        "json" => report::write_json,
+        "csv" => report::write_csv,
+        "html" => report::write_html,
+        _ => {
+            set_results("Unsupported report format.");
+            return;
+        }
+    };
     if let Err(error) = config::log_action("report-export", &path, "requested") {
         set_results(&format!("Could not record report export:\r\n{error}"));
         return;

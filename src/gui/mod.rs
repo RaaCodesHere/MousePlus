@@ -117,15 +117,10 @@ mod windows_gui {
         static GUI_STATE: RefCell<GuiState> = RefCell::new(GuiState::default());
     }
 
-    #[path = "../results.rs"]
-    mod results;
-    #[path = "../controls.rs"]
-    mod controls;
-    #[path = "../cleanup.rs"]
     mod cleanup;
-    #[path = "../dialogs.rs"]
+    mod controls;
     mod dialogs;
-    #[path = "../worker.rs"]
+    mod results;
     mod worker;
     use cleanup::{clean_logs, clean_selected_files, uninstall_user_data};
     use controls::{create_control, create_controls};
@@ -133,11 +128,11 @@ mod windows_gui {
         browse_for_folder, export_report, export_report_format, read_settings_or_default,
         save_settings, show_about, view_settings,
     };
-    use worker::{cancel_scan, process_worker_events, scan_selected_path};
     use results::{
         format_report, format_size, show_category, show_current_category, show_registry_findings,
         update_file_selection,
     };
+    use worker::{cancel_scan, process_worker_events, scan_selected_path};
 
     pub fn run() {
         // SAFETY: This function owns the GUI thread; handles are stored in that
