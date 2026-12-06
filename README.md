@@ -7,9 +7,11 @@ duplicates, temporary files, and broken paths, with an optional read-only scan
 of uninstall registry entries. Review findings first; the scanner never
 modifies scanned files or registry values.
 
+Current package version: **0.1.1 (unreleased)**.
+
 ## Screenshots
 
-Application screenshots will be added after the first public Windows release.
+Application screenshots will be added in a future update.
 
 ## Install and run
 
@@ -42,9 +44,12 @@ mouse-plus scan "C:\Users\You\Downloads" --json report.json
 mouse-plus report --input report.json --format html --output report.html
 mouse-plus registry
 mouse-plus clean
+mouse-plus clean --path "C:\Users\You\Downloads" "old-file.tmp"
 ```
 
-Cleanup commands show a preview by default. Pass `--yes` to confirm removal.
+Cleanup commands show a preview by default; `--dry-run` is not an option. Pass
+`--yes` to confirm removal. For selected files, `clean` takes `--path <PATH>`
+and explicit file arguments.
 
 The GUI has categorized views for Large Files, Duplicates, Junk and Temp, and
 Registry findings, with JSON, CSV, and HTML report export. Scans run in the
