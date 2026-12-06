@@ -54,6 +54,29 @@ jobs:
               f"{digest}  {archive.name}\n", encoding="ascii"
           )
           PY
+      - name: Extract release notes from changelog
+        shell: bash
+        run: |
+          python - "$GITHUB_REF_NAME" <<'PY'
+          from pathlib import Path
+          import re
+          import sys
+
+          version = sys.argv[1].removeprefix("v")
+          lines = Path("CHANGELOG.md").read_text(encoding="utf-8").splitlines()
+          heading = re.compile(rf"^## \[{re.escape(version)}\](?:\s|$)")
+          start = next((i for i, line in enumerate(lines) if heading.match(line)), None)
+          if start is None:
+              raise SystemExit(f"No CHANGELOG.md section found for {version}")
+          end = next(
+              (i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")),
+              len(lines),
+          )
+          notes = "\n".join(lines[start + 1 : end]).strip()
+          if not notes:
+              raise SystemExit(f"CHANGELOG.md section for {version} is empty")
+          Path("dist/release-notes.md").write_text(notes + "\n", encoding="utf-8")
+          PY
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -61,4 +84,4 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" dist/*.zip dist/*.sha256 \
             --title "Mouse+ $GITHUB_REF_NAME" \
-            --generate-notes
+            --notes-file dist/release-notes.md
